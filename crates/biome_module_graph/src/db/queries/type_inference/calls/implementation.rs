@@ -13,7 +13,7 @@ use crate::db::type_inference::{
 use crate::module_graph::ModuleInfoKind;
 use crate::{ModuleDb, module_for_key};
 use biome_js_type_info::{
-    RawTypeData, TypeReference, TypeResolverLevel, global_types,
+    ObjectKind, RawTypeData, TypeReference, TypeResolverLevel, global_types,
     interned_types::{
         CallArgumentType as InferredCallArgumentType,
         FunctionParameter as InferredFunctionParameter, InternedConstructor as InferredConstructor,
@@ -1223,6 +1223,14 @@ impl<'db> ArgumentTypeCompatibility<'db> {
             (parameter_ty, InferredTypeData::TypeofValue(argument)) => ArgumentMatchAction::All(
                 Vec::from([self.with_types(parameter_ty, argument.ty(db))]),
             ),
+            // An object that declares no call signature can't be called, so it
+            // never satisfies a parameter that must be callable.
+            (parameter_ty, argument_ty)
+                if requires_call_signature(db, parameter_ty)
+                    && is_object_without_call_signature(db, argument_ty) =>
+            {
+                ArgumentMatchAction::Mismatch
+            }
             (
                 InferredTypeData::Interface(_) | InferredTypeData::Object(_),
                 InferredTypeData::Interface(_)
@@ -1711,6 +1719,82 @@ fn local_handle_from_reference<'db>(
         module_key,
         InferredLocalTypeId::new(resolved.index()),
     ))
+}
+
+/// Returns whether every value of `ty` must be callable.
+fn requires_call_signature<'db>(db: &'db dyn ModuleDb, ty: InferredTypeData<'db>) -> bool {
+    declares_call_signature(db, ty) == Some(true)
+}
+
+/// Returns whether `ty` is an object type that declares no call signature,
+/// such as the type of an object literal or of an options interface.
+fn is_object_without_call_signature<'db>(db: &'db dyn ModuleDb, ty: InferredTypeData<'db>) -> bool {
+    matches!(
+        resolve_local_type_on_demand(db, ty),
+        InferredTypeData::Interface(_) | InferredTypeData::Object(_) | InferredTypeData::Literal(_)
+    ) && declares_call_signature(db, ty) == Some(false)
+}
+
+/// Returns whether `ty` or a type it inherits from declares a call signature.
+///
+/// Returns `None` when the answer depends on members that inference could not
+/// list, on a shape this traversal does not support, or on more types than the
+/// work limit allows.
+fn declares_call_signature<'db>(db: &'db dyn ModuleDb, ty: InferredTypeData<'db>) -> Option<bool> {
+    let mut seen_types = FxHashSet::default();
+    let mut pending = Vec::from([ty]);
+
+    for _ in 0..MAX_STRUCTURAL_MEMBER_STEPS {
+        let Some(ty) = pending.pop() else {
+            return Some(false);
+        };
+        let ty = resolve_local_type_on_demand(db, ty);
+        if !seen_types.insert(ty) {
+            continue;
+        }
+
+        let members = match ty {
+            InferredTypeData::Function(_) => return Some(true),
+            InferredTypeData::Interface(interface) => {
+                pending.extend(interface.extends(db).iter().copied());
+                interface.members(db)
+            }
+            InferredTypeData::InstanceOf(instance) => {
+                pending.push(instance.ty(db));
+                continue;
+            }
+            InferredTypeData::Object(object) => {
+                if object
+                    .members(db)
+                    .iter()
+                    .any(|member| member.kind.is_call_signature())
+                {
+                    return Some(true);
+                }
+                // An object expression creates a plain object, and a spread
+                // copies properties only, so its unknown members never include
+                // a call signature.
+                if object.has_unknown_members(db) && object.kind(db) == ObjectKind::Shape {
+                    return None;
+                }
+                if let Some(prototype) = object.prototype(db) {
+                    pending.push(prototype);
+                }
+                continue;
+            }
+            InferredTypeData::Literal(literal) => match literal.literal(db) {
+                InferredLiteral::Object(members) => members,
+                _ => return None,
+            },
+            _ => return None,
+        };
+
+        if members.iter().any(|member| member.kind.is_call_signature()) {
+            return Some(true);
+        }
+    }
+
+    None
 }
 
 fn literal_base_type<'db>(
