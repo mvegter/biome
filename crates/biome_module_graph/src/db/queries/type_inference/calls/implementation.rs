@@ -13,7 +13,7 @@ use crate::db::type_inference::{
 use crate::module_graph::ModuleInfoKind;
 use crate::{ModuleDb, module_for_key};
 use biome_js_type_info::{
-    RawTypeData, TypeReference, TypeResolverLevel, global_types,
+    ObjectKind, RawTypeData, TypeReference, TypeResolverLevel, global_types,
     interned_types::{
         CallArgumentType as InferredCallArgumentType,
         FunctionParameter as InferredFunctionParameter, InternedConstructor as InferredConstructor,
@@ -1771,7 +1771,10 @@ fn declares_call_signature<'db>(db: &'db dyn ModuleDb, ty: InferredTypeData<'db>
                 {
                     return Some(true);
                 }
-                if object.has_unknown_members(db) {
+                // An object expression creates a plain object, and a spread
+                // copies properties only, so its unknown members never include
+                // a call signature.
+                if object.has_unknown_members(db) && object.kind(db) == ObjectKind::Shape {
                     return None;
                 }
                 if let Some(prototype) = object.prototype(db) {

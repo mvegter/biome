@@ -56,3 +56,31 @@ declare const inheritingTopic: InheritingTopic;
 async function awaitOptionsOverloadWithInheritedCallSignature(): Promise<void> {
     await inheritingTopic.createSubscription("name", { ackDeadlineSeconds: 10 });
 }
+
+// A spread copies properties only, so the object literal still declares no call signature.
+async function awaitSpreadOptions(base: SubscriptionOptions): Promise<void> {
+    await topic.createSubscription("name", { ...base, ackDeadlineSeconds: 10 });
+}
+
+type PubSubMetadata = { ackDeadlineSeconds?: number };
+type PubSubOptions = PubSubMetadata & { flowControl?: { maxMessages?: number } };
+interface PubSubResourceCallback<Resource, Response> {
+    (error: Error | null, resource?: Resource | null, response?: Response | null): void;
+}
+type PubSubSubscriptionCallback = PubSubResourceCallback<string, object>;
+type PubSubCreateSubscriptionCallback = PubSubSubscriptionCallback;
+
+declare class PubSubTopic {
+    createSubscription(name: string, callback: PubSubCreateSubscriptionCallback): void;
+    createSubscription(name: string, options?: PubSubOptions): Promise<[string, object]>;
+    createSubscription(name: string, options: PubSubOptions, callback: PubSubCreateSubscriptionCallback): void;
+}
+
+declare const pubSubTopic: PubSubTopic;
+
+// A class with overloads, an intersection options alias and a callback reached through aliases.
+async function awaitClassOverloadWithIntersectionOptions(): Promise<void> {
+    await pubSubTopic.createSubscription("name", { ackDeadlineSeconds: 10 });
+    const options: PubSubOptions = { flowControl: { maxMessages: 1 } };
+    await pubSubTopic.createSubscription("name", options);
+}
